@@ -100,7 +100,7 @@ try {
   }
   await view.locator("nav button[data-view=tools]").click();
   await view.getByRole("combobox", { name: "工具", exact: true }).click();
-  await view.getByRole("option", { name: "Qoder", exact: true }).click();
+  await view.getByRole("option", { name: "Qoder / QoderCN", exact: true }).click();
   assert.equal(await view.locator("#client").inputValue(), "qoder");
   assert.match(await view.locator("#buckets").innerText(), /未完整提供/);
   assert.doesNotMatch(

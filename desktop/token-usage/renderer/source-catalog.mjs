@@ -116,7 +116,7 @@ export const SOURCES = [
   },
   {
     "id": "qoder",
-    "label": "Qoder",
+    "label": "Qoder / QoderCN",
     "adapter": "local-v1",
     "defaultEnabled": false
   },
