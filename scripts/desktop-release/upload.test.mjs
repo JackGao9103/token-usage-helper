@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { publishPackage, digest, secureOrigin, apiClient } from './upload.mjs';
+import { publishPackage, uploadObject, digest, secureOrigin, apiClient } from './upload.mjs';
 const metadata = { version: '0.4.1', platform: 'macos', arch: 'arm64' };
 async function fixture(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'release-test-'));
@@ -70,4 +70,18 @@ test('published retry is a no-op; archived retry cannot roll back current releas
 test('another administrator draft cannot be uploaded', () => fixture(async (file, body) => {
   const api = async () => ({ releases: [{ ...metadata, byte_size: body.length, file_state: 'pending', status: 'draft', canUpload: false }] });
   await assert.rejects(publishPackage({ file, metadata, api, put: () => assert.fail('must not upload') }), /不属于/);
+}));
+test('interrupted uploads retry and name the cause; rejected requests stop at once', () => fixture(async (file, body) => {
+  const upload = { credentials: {}, bucket: 'b', region: 'r', key: 'k' };
+  const client = failures => ({ calls: 0, async putObject({ Body }) {
+    Body.destroy();
+    if (this.calls++ < failures.length) throw failures[this.calls - 1];
+  } });
+  const flaky = client([{ code: 'ECONNRESET' }, { code: 'ETIMEDOUT' }]);
+  await uploadObject(upload, file, body.length, { client: flaky });
+  assert.equal(flaky.calls, 3);
+  const expired = client([{ code: 'ExpiredToken', statusCode: 403, message: 'SECRET' }, {}]);
+  await assert.rejects(uploadObject(upload, file, body.length, { client: expired }),
+    e => e.message.includes('ExpiredToken HTTP 403') && !e.message.includes('SECRET'));
+  assert.equal(expired.calls, 1);
 }));

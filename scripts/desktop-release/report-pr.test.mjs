@@ -66,3 +66,35 @@ test('reruns create new timestamped comments and duplicate events leave history 
     await rm(directory, { recursive: true });
   }
 });
+
+test('release report joins each platform build with the shared publish job', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'desktop-release-report-'));
+  const env = {
+    GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'org/client', GITHUB_SHA: sha,
+    GITHUB_RUN_ID: '202', GITHUB_RUN_ATTEMPT: '2', GITHUB_STEP_SUMMARY: join(directory, 'summary'),
+    RELEASE_VERSION: '0.5.22',
+  };
+  const build = (name, conclusion) => ({
+    name, html_url: 'https://github.com/org/client/actions/runs/202/job/1', conclusion,
+    steps: [{ name: '构建并签名安装包', conclusion }],
+  });
+  const report = async publish => {
+    await reportPullRequest(async path => path.includes('/jobs') ? { jobs: [
+      build('build (macos-15, macos, arm64)', 'success'), build('build (windows-latest, windows, x64)', publish ? 'success' : 'failure'),
+      publish ?? { name: 'publish', conclusion: 'skipped', steps: [] },
+    ] } : [], env);
+    return (await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).split('### ').pop();
+  };
+  try {
+    const partial = await report({ name: 'publish', conclusion: 'failure', steps: [
+      { name: '上传私有 COS 并校验', conclusion: 'success' }, { name: '发布官网下载', conclusion: 'failure' },
+      { name: '发布应用内更新', conclusion: 'skipped' },
+    ] });
+    assert.equal(partial.match(/通过 \| 通过 \| 失败 \| 未运行 \|/g).length, 2);
+    const unbuilt = await report();
+    assert.match(unbuilt, /Mac ARM64.*通过 \| 未运行 \| 未运行 \| 未运行 \|/);
+    assert.match(unbuilt, /Windows x64.*失败 \| 未运行 \| 未运行 \| 未运行 \|/);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});

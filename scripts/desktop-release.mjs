@@ -15,7 +15,12 @@ const { values: args } = parseArgs({ options: {
   'reuse-build': { type: 'boolean', default: false },
   help: { type: 'boolean', default: false },
 } });
-const run = (cmd, argv) => cmd === 'npm' ? execFileSync(process.execPath, [process.env.npm_execpath, ...argv], { stdio: 'inherit', cwd: root }) : execFileSync(cmd, argv, { stdio: 'inherit', cwd: root });
+const run = (cmd, argv, env = process.env) => cmd === 'npm' ? execFileSync(process.execPath, [process.env.npm_execpath, ...argv], { stdio: 'inherit', cwd: root, env }) : execFileSync(cmd, argv, { stdio: 'inherit', cwd: root, env });
+// Tests and dependencies never see release credentials; the build gets the signing key and nothing else.
+const withoutSecrets = keep => Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  keep.test(key) || !/^(TAURI_SIGNING_|DESKTOP_RELEASE_|TENCENT_COS_|NEXT_PUBLIC_SUPABASE_)/.test(key)));
+// Signed artifacts may be published from another machine than the one that built them.
+const artifact = path => resolve('output/desktop-releases', path.split(/[\\/]/).pop());
 async function main() {
   if (args.help) { console.log('npm run desktop:release -- --version 0.4.2 [--upload | --publish] [--notes-file path]\n已有安装包：--file path --platform windows --arch x64 --version 0.4.2 --upload\n用 --reuse-build 上传本次源代码生成的签名工件。\n默认只构建；--upload 上传后台草稿；--publish 上传并切换当前下载。'); return; }
   if (!/^\d+\.\d+\.\d+$/.test(args.version || '')) throw new Error('需要 --version，如 0.4.2');
@@ -44,8 +49,8 @@ async function main() {
       const build = JSON.parse(await readFile(resultFile, 'utf8'));
       if (build.version !== args.version || build.sourceCommit !== sourceCommit || !build.updater?.signatureVerified)
         throw new Error('找不到当前提交对应的已签名工件');
-      file = build.file;
-      updater = build.updater;
+      file = artifact(build.file);
+      updater = { ...build.updater, file: artifact(build.updater.file), signatureFile: artifact(build.updater.signatureFile), manifestFile: artifact(build.updater.manifestFile) };
       if (digest(await readFile(file)) !== build.installerSha256)
         throw new Error('安装包和构建结果的 SHA-256 不一致');
     }
@@ -56,10 +61,11 @@ async function main() {
       // Versions are bumped in a reviewed commit (npm run version:set), never inside the release job.
       const current = await readVersion();
       if (current !== args.version) throw new Error(`仓库中的客户端版本是 ${current}，与发布版本 ${args.version} 不一致；先运行 npm run version:set -- ${args.version} 并合并到 main`);
-      run('npm', ['test', '--prefix', 'desktop/token-usage-tauri']);
-      run('npm', ['run', 'test:collector']);
-      run('npm', ['test']);
-      run('npm', ['run', 'build', '--prefix', 'desktop/token-usage-tauri', '--', '--release']);
+      const testEnv = withoutSecrets(/^$/);
+      run('npm', ['test', '--prefix', 'desktop/token-usage-tauri'], testEnv);
+      run('npm', ['run', 'test:collector'], testEnv);
+      run('npm', ['test'], testEnv);
+      run('npm', ['run', 'build', '--prefix', 'desktop/token-usage-tauri', '--', '--release'], withoutSecrets(/^TAURI_SIGNING_/));
       if (args.platform === 'windows') {
         const bundle = base + 'src-tauri/target/release/bundle/nsis';
         const installers = (await readdir(bundle)).filter(n => n.endsWith('.exe') && n.includes('_' + args.version + '_'));

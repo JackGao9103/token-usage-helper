@@ -86,8 +86,12 @@ export async function reportPullRequest(api, env, event) {
     const merged = pulls.find(item => item.merged_at && item.merge_commit_sha === GITHUB_SHA && item.base.ref === 'main');
     pull = merged?.number;
     const stages = ['构建并签名安装包', '上传私有 COS 并校验', '发布官网下载', '发布应用内更新'];
-    const rows = jobs.filter(job => /^release \(/.test(job.name)).map(job =>
-      `| [${platform(job.name)}](${job.html_url}) | ${stages.map(name => stepStatus(job, name)).join(' | ')} |`
+    // Each platform builds in its own job; one publish job then releases every platform together.
+    const publish = jobs.find(job => job.name === 'publish');
+    const published = name => publish?.steps?.some(step => step.name === name)
+      ? stepStatus(publish, name) : status(publish?.conclusion);
+    const rows = jobs.filter(job => /^build \(/.test(job.name)).map(job =>
+      `| [${platform(job.name)}](${job.html_url}) | ${stepStatus(job, stages[0])} | ${stages.slice(1).map(published).join(' | ')} |`
     );
     lines = [
       `### Token 用量助手 ${RELEASE_VERSION} 发布结果`, '',
