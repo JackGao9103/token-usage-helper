@@ -43,13 +43,26 @@ export function apiClient(site, cookie, transport = fetch) {
     return response.json();
   };
 }
-export async function uploadObject(upload, file, bytes) {
+export async function uploadObject(upload, file, bytes, { attempts = 3, client } = {}) {
   const c = upload.credentials;
-  const cos = new COS({ SecretId: c.TmpSecretId, SecretKey: c.TmpSecretKey, SecurityToken: c.SecurityToken });
-  try {
-    await cos.putObject({ Bucket: upload.bucket, Region: upload.region, Key: upload.key,
-      Body: createReadStream(file), ContentLength: bytes, ContentType: 'application/octet-stream' });
-  } catch { throw new Error('COS 上传失败，可使用相同安装包重试'); }
+  const cos = client ?? new COS({ SecretId: c.TmpSecretId, SecretKey: c.TmpSecretKey, SecurityToken: c.SecurityToken, Timeout: 300000 });
+  let reason;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await cos.putObject({ Bucket: upload.bucket, Region: upload.region, Key: upload.key,
+        Body: createReadStream(file), ContentLength: bytes, ContentType: 'application/octet-stream' });
+      return;
+    } catch (error) {
+      // Report only the SDK error code and HTTP status; neither can carry the temporary credentials.
+      const code = /^[\w.-]{1,60}$/.test(error?.code ?? '') ? error.code : '';
+      const status = Number.isInteger(error?.statusCode) ? `HTTP ${error.statusCode}` : '';
+      reason = [code, status].filter(Boolean).join(' ') || '网络中断或超时';
+      console.error(`COS 上传第 ${attempt} 次失败：${reason}`);
+      // A rejected request (expired credentials, forbidden key) fails the same way again.
+      if (error?.statusCode >= 400 && error.statusCode < 500) break;
+    }
+  }
+  throw new Error(`COS 上传失败（${reason}），可使用相同安装包重试`);
 }
 // Restartable: reuse an existing matching draft; immutable published versions are never replaced.
 export async function publishPackage({ api, put = uploadObject, file, metadata, publish = false }) {
