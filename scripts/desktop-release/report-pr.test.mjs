@@ -67,6 +67,24 @@ test('reruns create new timestamped comments and duplicate events leave history 
   }
 });
 
+test('a passed check without installers says how to request them', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'desktop-pr-report-'));
+  const env = { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'org/client', GITHUB_STEP_SUMMARY: join(directory, 'summary') };
+  const api = async path => path.includes('/jobs') ? { jobs: [{
+    name: 'verify (windows-latest)', html_url: 'https://github.com/org/client/actions/runs/101/job/2',
+    conclusion: 'success', steps: [{ name: '构建测试安装包', conclusion: 'skipped' }],
+  }] } : path.includes('/artifacts?') ? { artifacts: [] } : [];
+  try {
+    await reportPullRequest(api, env, {
+      repository: { id: 5 },
+      workflow_run: { ...run, conclusion: 'success', pull_requests: [{ number: 7, base: { repo: { id: 5 } } }] },
+    });
+    assert.match(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8'), /通过 \| 未构建，加 `build-package` 标签可构建 \| PR 阶段未触发/);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
 test('release report joins each platform build with the shared publish job', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'desktop-release-report-'));
   const env = {
@@ -88,12 +106,12 @@ test('release report joins each platform build with the shared publish job', asy
   try {
     const partial = await report({ name: 'publish', conclusion: 'failure', steps: [
       { name: '上传私有 COS 并校验', conclusion: 'success' }, { name: '发布官网下载', conclusion: 'failure' },
-      { name: '发布应用内更新', conclusion: 'skipped' },
+      { name: '发布应用内更新', conclusion: 'skipped' }, { name: '创建 GitHub Release', conclusion: 'skipped' },
     ] });
-    assert.equal(partial.match(/通过 \| 通过 \| 失败 \| 未运行 \|/g).length, 2);
+    assert.equal(partial.match(/通过 \| 通过 \| 失败 \| 未运行 \| 未运行 \|/g).length, 2);
     const unbuilt = await report();
-    assert.match(unbuilt, /Mac ARM64.*通过 \| 未运行 \| 未运行 \| 未运行 \|/);
-    assert.match(unbuilt, /Windows x64.*失败 \| 未运行 \| 未运行 \| 未运行 \|/);
+    assert.match(unbuilt, /Mac ARM64.*通过 \| 未运行 \| 未运行 \| 未运行 \| 未运行 \|/);
+    assert.match(unbuilt, /Windows x64.*失败 \| 未运行 \| 未运行 \| 未运行 \| 未运行 \|/);
   } finally {
     await rm(directory, { recursive: true });
   }

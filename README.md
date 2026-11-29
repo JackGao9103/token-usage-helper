@@ -22,7 +22,7 @@ npm run build
 
 ## 参与维护
 
-从 `main` 建分支，提交改动后发 Pull Request。GitHub Actions 会检查 macOS 和 Windows 的原生采集、共享代码和来源清单，并为 PR 构建测试安装包。PR 的 Checks 显示运行进度，运行结束后会新增一条评论，记录各平台的检查结果和测试包链接。重新运行会留下新评论。PR 阶段不会上传 COS。
+从 `main` 建分支，提交改动后发 Pull Request。GitHub Actions 会检查 macOS 和 Windows 的原生采集、共享代码和来源清单。测试安装包默认不构建：改动涉及 `desktop/token-usage-tauri/src-tauri/`（仅升版本号除外）时自动构建，其他 PR 由维护者加上 `build-package` 标签后构建。PR 的 Checks 显示运行进度，运行结束后会新增一条评论，记录各平台的检查结果和测试包链接。重新运行会留下新评论。PR 阶段不会上传 COS。
 
 - 桌面宿主和原生采集位于 `desktop/token-usage-tauri`。
 - 共享界面和 JavaScript 测试位于 `desktop/token-usage`。
@@ -38,7 +38,7 @@ npm run build
 正式版本只从 `main` 发布，签名密钥、对象存储和后台账号保存在 GitHub 环境 `desktop-release`，运行前需要维护者批准。
 
 1. 提交并合并版本号改动：`npm run version:set -- 0.5.20`，它会同步 `desktop/token-usage-tauri` 的五份版本清单。
-2. 在 Actions 运行「发布 Token 用量助手」，版本号与 `main` 一致，填写更新说明，打开「立即发布」。流程需要批准两次环境：第一次构建并签名各平台安装包，第二次由同一个 `publish` 任务取回这些签名工件，依次对所有平台执行 COS 上传校验、官网发布和应用内更新，前一阶段全部成功才进入下一阶段。若发版提交来自已合并的 PR，每次运行的结果会作为新评论回写到 PR。
+2. 在 Actions 运行「发布 Token 用量助手」，版本号与 `main` 一致，填写更新说明，打开「立即发布」。流程需要批准两次环境：第一次构建并签名各平台安装包，第二次由同一个 `publish` 任务取回这些签名工件，依次对所有平台执行 COS 上传校验、官网发布和应用内更新，前一阶段全部成功才进入下一阶段。最后会打上 `v版本号` 的 tag 并创建 GitHub Release，附上各平台安装包，用于版本留档和备用下载；国内用户仍从官网和 COS 获取。若发版提交来自已合并的 PR，每次运行的结果会作为新评论回写到 PR。
    - `publish` 失败时选「Re-run failed jobs」，它会复用已签名的工件，已完成的步骤自动跳过。不要选「Re-run all jobs」：重新构建的安装包字节不同，同版本会被拒绝。
    - 更新说明会写进应用内更新清单，用户在更新提示里看到。同版本的清单发布后不能修改，写错只能发新版本。
    - 正常耗时：两个平台构建各约 8–12 分钟，`publish` 任务在一分钟内完成。上传步骤超过几分钟属于异常，单次请求 5 分钟超时，最多自动重试 3 次。
