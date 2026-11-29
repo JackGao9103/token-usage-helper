@@ -43,17 +43,16 @@ export function apiClient(site, cookie, transport = fetch) {
     return response.json();
   };
 }
-export async function uploadObject(upload, file, bytes, { attempts = 3, client } = {}) {
-  const c = upload.credentials;
-  const cos = client ?? new COS({ SecretId: c.TmpSecretId, SecretKey: c.TmpSecretKey, SecurityToken: c.SecurityToken, Timeout: 300000 });
+// Opt-in: the bucket must have global acceleration enabled, otherwise the accelerate endpoint rejects requests.
+export const cosOptions = (env = process.env) => ({ Timeout: 300000, UseAccelerate: /^(1|true)$/i.test(env.TENCENT_COS_ACCELERATE ?? '') });
+// `action(attempt)` must be safe to repeat. Interrupted transfers retry; rejected requests do not.
+export async function retryCos(action, { attempts = 3 } = {}) {
   let reason;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      await cos.putObject({ Bucket: upload.bucket, Region: upload.region, Key: upload.key,
-        Body: createReadStream(file), ContentLength: bytes, ContentType: 'application/octet-stream' });
-      return;
+      return await action(attempt);
     } catch (error) {
-      // Report only the SDK error code and HTTP status; neither can carry the temporary credentials.
+      // Report only the SDK error code and HTTP status; neither can carry credentials.
       const code = /^[\w.-]{1,60}$/.test(error?.code ?? '') ? error.code : '';
       const status = Number.isInteger(error?.statusCode) ? `HTTP ${error.statusCode}` : '';
       reason = [code, status].filter(Boolean).join(' ') || '网络中断或超时';
@@ -63,6 +62,12 @@ export async function uploadObject(upload, file, bytes, { attempts = 3, client }
     }
   }
   throw new Error(`COS 上传失败（${reason}），可使用相同安装包重试`);
+}
+export async function uploadObject(upload, file, bytes, { attempts = 3, client } = {}) {
+  const c = upload.credentials;
+  const cos = client ?? new COS({ SecretId: c.TmpSecretId, SecretKey: c.TmpSecretKey, SecurityToken: c.SecurityToken, ...cosOptions() });
+  await retryCos(() => cos.putObject({ Bucket: upload.bucket, Region: upload.region, Key: upload.key,
+    Body: createReadStream(file), ContentLength: bytes, ContentType: 'application/octet-stream' }), { attempts });
 }
 // Restartable: reuse an existing matching draft; immutable published versions are never replaced.
 export async function publishPackage({ api, put = uploadObject, file, metadata, publish = false }) {
