@@ -22,7 +22,7 @@ npm run build
 
 ## 参与维护
 
-从 `main` 建分支，提交改动后发 Pull Request。GitHub Actions 会检查 macOS 和 Windows 的原生采集、共享代码和来源清单，并为 PR 构建测试安装包。PR 的 Checks 显示运行进度，运行结束后会新增一条评论，记录各平台的检查结果和测试包链接。重新运行会留下新评论。PR 阶段不会上传 COS。
+从 `main` 建分支，提交改动后发 Pull Request。GitHub Actions 会检查 macOS 和 Windows 的原生采集、共享代码和来源清单。测试安装包默认不构建：改动涉及 `desktop/token-usage-tauri/src-tauri/`（仅升版本号除外）时自动构建，其他 PR 由维护者加上 `build-package` 标签后构建。PR 的 Checks 显示运行进度，运行结束后会新增一条评论，记录各平台的检查结果和测试包链接。重新运行会留下新评论。PR 阶段不会上传 COS。
 
 - 桌面宿主和原生采集位于 `desktop/token-usage-tauri`。
 - 共享界面和 JavaScript 测试位于 `desktop/token-usage`。
