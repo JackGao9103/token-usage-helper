@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { publishPackage, uploadObject, digest, secureOrigin, apiClient } from './upload.mjs';
+import { publishPackage, uploadObject, cosOptions, digest, secureOrigin, apiClient } from './upload.mjs';
 const metadata = { version: '0.4.1', platform: 'macos', arch: 'arm64' };
 async function fixture(fn) {
   const dir = await mkdtemp(join(tmpdir(), 'release-test-'));
@@ -85,3 +85,9 @@ test('interrupted uploads retry and name the cause; rejected requests stop at on
     e => e.message.includes('ExpiredToken HTTP 403') && !e.message.includes('SECRET'));
   assert.equal(expired.calls, 1);
 }));
+test('global acceleration is opt-in', () => {
+  assert.equal(cosOptions({}).UseAccelerate, false);
+  assert.equal(cosOptions({ TENCENT_COS_ACCELERATE: 'true' }).UseAccelerate, true);
+  assert.equal(cosOptions({ TENCENT_COS_ACCELERATE: '0' }).UseAccelerate, false);
+  assert.equal(cosOptions({}).Timeout, 300000);
+});

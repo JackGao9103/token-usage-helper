@@ -139,6 +139,7 @@ jobs:
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           DESKTOP_RELEASE_EMAIL: ${{ secrets.DESKTOP_RELEASE_EMAIL }}
           DESKTOP_RELEASE_PASSWORD: ${{ secrets.DESKTOP_RELEASE_PASSWORD }}
+          TENCENT_COS_ACCELERATE: ${{ vars.TENCENT_COS_ACCELERATE }}
         run: |
           for target in $RELEASE_TARGETS; do
             npm run desktop:release -- --reuse-build --version "$RELEASE_VERSION" --platform "${target%-*}" --arch "${target#*-}" --upload --notes-file output/desktop-releases/notes.txt
@@ -162,6 +163,7 @@ jobs:
           TENCENT_COS_SECRET_KEY: ${{ secrets.TENCENT_COS_SECRET_KEY }}
           TENCENT_COS_BUCKET: ${{ vars.TENCENT_COS_BUCKET }}
           TENCENT_COS_REGION: ${{ vars.TENCENT_COS_REGION }}
+          TENCENT_COS_ACCELERATE: ${{ vars.TENCENT_COS_ACCELERATE }}
         run: |
           for target in $RELEASE_TARGETS; do
             RELEASE_TARGET=$target node -e '
