@@ -67,9 +67,12 @@ export async function reportPullRequest(api, env, event) {
     const rows = jobs.filter(job => /^verify \(/.test(job.name)).map(job => {
       const runner = job.name.includes('macos-15') ? 'macos-15' : 'windows-latest';
       const artifact = artifacts.find(item => !item.expired && item.name === `pr-package-${runner}-attempt-${attempt}`);
+      // Installers are opt-in: a passed job that skipped the build chose not to package.
+      const optedOut = job.conclusion === 'success' &&
+        job.steps.find(step => step.name === '构建测试安装包')?.conclusion === 'skipped';
       const result = artifact
         ? `[下载测试安装包](${runUrl}/artifacts/${artifact.id})`
-        : stepStatus(job, '构建测试安装包');
+        : optedOut ? '未构建，加 `build-package` 标签可构建' : stepStatus(job, '构建测试安装包');
       return `| [${platform(job.name)}](${job.html_url}) | ${status(job.conclusion)} | ${result} | PR 阶段未触发 |`;
     });
     lines = [

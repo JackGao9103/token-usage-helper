@@ -67,6 +67,24 @@ test('reruns create new timestamped comments and duplicate events leave history 
   }
 });
 
+test('a passed check without installers says how to request them', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'desktop-pr-report-'));
+  const env = { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'org/client', GITHUB_STEP_SUMMARY: join(directory, 'summary') };
+  const api = async path => path.includes('/jobs') ? { jobs: [{
+    name: 'verify (windows-latest)', html_url: 'https://github.com/org/client/actions/runs/101/job/2',
+    conclusion: 'success', steps: [{ name: '构建测试安装包', conclusion: 'skipped' }],
+  }] } : path.includes('/artifacts?') ? { artifacts: [] } : [];
+  try {
+    await reportPullRequest(api, env, {
+      repository: { id: 5 },
+      workflow_run: { ...run, conclusion: 'success', pull_requests: [{ number: 7, base: { repo: { id: 5 } } }] },
+    });
+    assert.match(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8'), /通过 \| 未构建，加 `build-package` 标签可构建 \| PR 阶段未触发/);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
 test('release report joins each platform build with the shared publish job', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'desktop-release-report-'));
   const env = {

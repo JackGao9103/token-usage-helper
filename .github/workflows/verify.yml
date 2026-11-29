@@ -2,10 +2,18 @@ name: 验证 Token 用量助手
 on:
   push:
     branches: [main]
+  # `labeled` lets adding the build-package label start a run that builds test installers.
+  # Every pull request event runs the full checks: a skipped job would count as a passed required check.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
+
+# A newer run for the same pull request replaces the one still in progress.
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -20,6 +28,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The merge commit plus its parents, enough to list what the pull request changes.
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -35,9 +46,16 @@ jobs:
       - run: npm run test:collector
       - run: npm test
 
+      # Tests above run for every pull request; installers are built on request or for native changes.
+      - name: 判断是否构建测试安装包
+        id: decide
+        if: github.event_name == 'pull_request'
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: node scripts/desktop-release/pr-package.mjs
       - name: 构建测试安装包
         id: package
-        if: github.event_name == 'pull_request'
+        if: steps.decide.outputs.package == 'true'
         run: |
           npm run build
           mkdir -p output/pr-packages
@@ -49,7 +67,7 @@ jobs:
           fi
       - name: 保留测试安装包
         id: artifact
-        if: github.event_name == 'pull_request'
+        if: steps.decide.outputs.package == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pr-package-${{ matrix.os }}-attempt-${{ github.run_attempt }}
@@ -60,13 +78,15 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         env:
           PACKAGE_STATUS: ${{ steps.package.outcome }}
+          PACKAGE_WANTED: ${{ steps.decide.outputs.package }}
           ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
         run: |
           {
             echo '### PR 测试包'
-            case "$PACKAGE_STATUS" in
-              success) echo '- 构建打包已完成。' ;;
-              failure) echo '- 构建打包失败，请展开上方日志。' ;;
+            case "$PACKAGE_WANTED$PACKAGE_STATUS" in
+              falseskipped) echo '- 未构建测试包：给 PR 加 `build-package` 标签可构建。' ;;
+              truesuccess) echo '- 构建打包已完成。' ;;
+              truefailure) echo '- 构建打包失败，请展开上方日志。' ;;
               *) echo '- 构建打包未运行，请查看前面的检查。' ;;
             esac
             if [ -n "$ARTIFACT_URL" ]; then
