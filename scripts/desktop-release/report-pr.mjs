@@ -85,7 +85,7 @@ export async function reportPullRequest(api, env, event) {
     ]);
     const merged = pulls.find(item => item.merged_at && item.merge_commit_sha === GITHUB_SHA && item.base.ref === 'main');
     pull = merged?.number;
-    const stages = ['构建并签名安装包', '上传私有 COS 并校验', '发布官网下载', '发布应用内更新'];
+    const stages = ['构建并签名安装包', '上传私有 COS 并校验', '发布官网下载', '发布应用内更新', '创建 GitHub Release'];
     // Each platform builds in its own job; one publish job then releases every platform together.
     const publish = jobs.find(job => job.name === 'publish');
     const published = name => publish?.steps?.some(step => step.name === name)
@@ -96,8 +96,8 @@ export async function reportPullRequest(api, env, event) {
     lines = [
       `### Token 用量助手 ${RELEASE_VERSION} 发布结果`, '',
       `[查看 Actions 日志及工件（第 ${attempt} 次运行）](${attemptUrl})`, '',
-      '| 平台 | 构建打包并签名 | 私有 COS 上传及校验 | 官网发布 | 应用内更新 |',
-      '| --- | --- | --- | --- | --- |', ...rows,
+      '| 平台 | 构建打包并签名 | 私有 COS 上传及校验 | 官网发布 | 应用内更新 | GitHub Release |',
+      '| --- | --- | --- | --- | --- | --- |', ...rows,
     ];
   }
   const report = lines.join('\n');

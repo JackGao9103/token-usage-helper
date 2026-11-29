@@ -104,6 +104,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: desktop-release
+    # Creating the tag and GitHub Release needs write access; every other job stays read-only.
+    permissions:
+      contents: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
     steps:
@@ -174,6 +177,25 @@ jobs:
               cp.execFileSync(process.execPath, ["scripts/publish-token-usage-updater.mjs", "--file", result.updater.file, "--version", version, "--platform", target.split("-")[0], "--notes-file", "output/desktop-releases/notes.txt", "--apply"], { stdio: "inherit" });
             '
           done
+      # Last on purpose: users are served from COS, so a failure here never blocks a release.
+      # Re-runs find the existing release and re-attach the same signed installers.
+      - name: 创建 GitHub Release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="v$RELEASE_VERSION"
+          cd output/desktop-releases
+          files=
+          for target in $RELEASE_TARGETS; do
+            files="$files $(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).file.split(/[\\/]/).pop()' "$RELEASE_VERSION-$target-result.json")"
+          done
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" $files --clobber
+          else
+            gh release create "$tag" $files --target "$GITHUB_SHA" --title "$tag" --notes-file notes.txt
+          fi
       - name: 保留发布结果
         if: always()
         uses: actions/upload-artifact@v4
