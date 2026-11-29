@@ -38,10 +38,12 @@ npm run build
 正式版本只从 `main` 发布，签名密钥、对象存储和后台账号保存在 GitHub 环境 `desktop-release`，运行前需要维护者批准。
 
 1. 提交并合并版本号改动：`npm run version:set -- 0.5.20`，它会同步 `desktop/token-usage-tauri` 的五份版本清单。
-2. 在 Actions 运行「发布 Token 用量助手」，版本号与 `main` 一致，打开「立即发布」。流程需要批准两次环境：第一次构建并签名各平台安装包，第二次由同一个 `publish` 任务取回这些签名工件，依次对所有平台执行 COS 上传校验、官网发布和应用内更新，前一阶段全部成功才进入下一阶段。若发版提交来自已合并的 PR，每次运行的结果会作为新评论回写到 PR。
+2. 在 Actions 运行「发布 Token 用量助手」，版本号与 `main` 一致，填写更新说明，打开「立即发布」。流程需要批准两次环境：第一次构建并签名各平台安装包，第二次由同一个 `publish` 任务取回这些签名工件，依次对所有平台执行 COS 上传校验、官网发布和应用内更新，前一阶段全部成功才进入下一阶段。若发版提交来自已合并的 PR，每次运行的结果会作为新评论回写到 PR。
    - `publish` 失败时选「Re-run failed jobs」，它会复用已签名的工件，已完成的步骤自动跳过。不要选「Re-run all jobs」：重新构建的安装包字节不同，同版本会被拒绝。
-   - GitHub 的机器向国内 COS 上传有时很慢。在安装包和更新包所在的存储桶上开启「全球加速」后，把仓库变量 `TENCENT_COS_ACCELERATE` 设为 `true`，上传会改走加速域名；未开启加速的存储桶不要设置，否则上传会被拒绝。
-3. 只想演练时关闭「立即发布」，后台只保存草稿，不推应用内更新。重新构建的安装包字节不同，同版本不会被覆盖：核对后在后台发布该草稿，再下载这次运行的 Artifacts，用其中的更新包执行 `npm run updater:publish -- --file <更新包> --version 0.5.20 --platform macos --notes-file notes.txt --apply`；否则改用新版本号。
+   - 更新说明会写进应用内更新清单，用户在更新提示里看到。同版本的清单发布后不能修改，写错只能发新版本。
+   - 正常耗时：两个平台构建各约 8–12 分钟，`publish` 任务在一分钟内完成。上传步骤超过几分钟属于异常，单次请求 5 分钟超时，最多自动重试 3 次。
+   - 上传走 COS 全球加速域名，由环境 `desktop-release` 的变量 `TENCENT_COS_ACCELERATE=true` 开启；GitHub 的机器直连国内 COS 时每个文件可能要几分钟。更换存储桶时先在新桶上开启「全球加速」，否则上传会被拒绝。
+3. 只想演练时关闭「立即发布」，后台只保存草稿，不推应用内更新。重新构建的安装包字节不同，同版本不会被覆盖：核对后在后台发布该草稿，再下载这次运行的 Artifacts，用其中的更新包对每个平台各执行一次 `npm run updater:publish -- --file <更新包> --version 0.5.20 --platform <macos|windows> --notes-file notes.txt --apply`；否则改用新版本号。这条命令需要 `.env.local` 里有 `TENCENT_COS_SECRET_ID`、`TENCENT_COS_SECRET_KEY`、`TENCENT_COS_BUCKET` 和 `TENCENT_COS_REGION`。
 
 本地也可运行 `npm run desktop:release -- --version 0.5.20 [--upload | --publish] --notes-file notes.txt`，凭证从 `.env.local` 读取。应用内更新地址和签名公钥写在 `tauri.conf.json`，更换会导致已安装的客户端无法自动更新。
 
