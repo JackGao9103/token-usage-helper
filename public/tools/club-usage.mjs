@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // AI Club usage helper. Only aggregate statistics leave the computer.
 import {
+  open,
   readFile,
   writeFile,
   mkdir,
@@ -9,17 +10,34 @@ import {
   chmod,
   access,
   stat,
+  lstat,
+  link,
+  copyFile,
+  rename,
+  realpath,
   readdir,
 } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, dirname } from "node:path";
+import { join, resolve, dirname, relative, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
+import { once } from "node:events";
 import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { spawn } from "node:child_process";
+import { createZstdDecompress } from "node:zlib";
 
 export const COLLECTOR = "tokscale@4.23.1";
+const CODEX_MAX_DECODED_BYTES = String(16 * 1024 * 1024 * 1024);
+const COMPACT_ZST_BYTES = 32 * 1024 * 1024;
+const COMPACT_JSONL_BYTES = 128 * 1024 * 1024;
+const MAX_CODEX_RECORD_BYTES = 16 * 1024 * 1024;
+const COMPACT_SUFFIX = ".aiclub-compact.jsonl";
+const GROUP_TIMEOUT_MS = 180_000;
+const TOTAL_COLLECT_TIMEOUT_MS = 300_000;
+let compactTempSeq = 0;
+
 const configDir =
   process.env.CLUB_USAGE_CONFIG_DIR ||
   join(homedir(), ".config", "aiclub-usage");
@@ -34,6 +52,18 @@ const LOCAL_CLIENTS = ["zcode","teleagent","qoder","kiro"];
 // END GENERATED USAGE SOURCES
 const allowedClients = new Set(SUPPORTED_CLIENTS);
 const antigravityClients = ["antigravity", "antigravity-cli", "antigravity-extension"];
+function tokscaleConfigDir(home = homedir(), env = process.env) {
+  return (
+    env.TOKSCALE_CONFIG_DIR ||
+    join(
+      process.platform === "win32"
+        ? env.APPDATA || join(home, "AppData/Roaming")
+        : (process.platform === "linux" && env.XDG_CONFIG_HOME) ||
+            join(home, ".config"),
+      "tokscale",
+    )
+  );
+}
 function editorRoots(home) {
   return [
     join(home, "Library/Application Support/Code/User/globalStorage"),
@@ -44,12 +74,7 @@ function editorRoots(home) {
 }
 // Directory hints only: presence does not prove that any logs are parseable.
 export async function detectSources(home = homedir(), env = process.env) {
-  const tokscaleConfig = env.TOKSCALE_CONFIG_DIR || join(
-    process.platform === "win32"
-      ? env.APPDATA || join(home, "AppData/Roaming")
-      : process.platform === "linux" && env.XDG_CONFIG_HOME || join(home, ".config"),
-    "tokscale",
-  );
+  const tokscaleConfig = tokscaleConfigDir(home, env);
   const roots = {
     claude: ["projects", "transcripts"].map((p) =>
       join(env.CLAUDE_CONFIG_DIR || join(home, ".claude"), p),
@@ -392,7 +417,703 @@ export async function stageWorkBuddy(home, target) {
   }
   return records;
 }
-export async function collect(executable, clients = DEFAULT_CLIENTS, home) {
+
+const pickDefined = (value, keys) =>
+  Object.fromEntries(
+    keys
+      .filter((k) => value?.[k] !== undefined && value?.[k] !== null)
+      .map((k) => [k, value[k]]),
+  );
+
+export function sanitizeCodexEntry(row) {
+  if (!row || typeof row.type !== "string") return null;
+  const clean = { type: row.type };
+  if (row.timestamp !== undefined && row.timestamp !== null)
+    clean.timestamp = row.timestamp;
+  const p = row.payload;
+  switch (row.type) {
+    case "session_meta":
+      if (!p || typeof p !== "object") return null;
+      clean.payload = pickDefined(p, [
+        "id",
+        "timestamp",
+        "forked_from_id",
+        "originator",
+        "model",
+        "model_name",
+        "model_info",
+        "source",
+        "thread_source",
+        "model_provider",
+      ]);
+      return clean;
+    case "turn_context":
+      if (!p || typeof p !== "object") return null;
+      clean.payload = pickDefined(p, [
+        "turn_id",
+        "model",
+        "model_name",
+        "model_info",
+        "service_tier",
+      ]);
+      return clean;
+    case "token_usage_record":
+      if (!p || typeof p !== "object") return null;
+      clean.payload = pickDefined(p, [
+        "usage",
+        "response_id",
+        "thread_id",
+        "turn_id",
+        "service_tier",
+        "model",
+        "model_name",
+        "model_info",
+      ]);
+      return clean;
+    case "compacted":
+      clean.payload = {};
+      return clean;
+    case "event_msg": {
+      if (!p || typeof p !== "object" || typeof p.type !== "string")
+        return null;
+      if (p.type === "token_count") {
+        const out = pickDefined(p, [
+          "type",
+          "service_tier",
+          "model",
+          "model_name",
+          "model_info",
+          "turn_id",
+        ]);
+        if (p.info && typeof p.info === "object")
+          out.info = pickDefined(p.info, [
+            "total_token_usage",
+            "last_token_usage",
+            "model",
+            "model_name",
+            "service_tier",
+          ]);
+        clean.payload = out;
+        return clean;
+      }
+      if (["task_started", "task_complete", "turn_aborted"].includes(p.type)) {
+        clean.payload = pickDefined(p, ["type", "turn_id", "started_at"]);
+        return clean;
+      }
+      if (p.type === "thread_settings_applied") {
+        const out = pickDefined(p, ["type", "service_tier"]);
+        if (p.thread_settings && typeof p.thread_settings === "object")
+          out.thread_settings = pickDefined(p.thread_settings, [
+            "model_provider_id",
+            "service_tier",
+          ]);
+        clean.payload = out;
+        return clean;
+      }
+      if (p.type === "user_message") {
+        clean.payload = {
+          type: "user_message",
+          message:
+            typeof p.message === "string" && p.message.startsWith("<")
+              ? "<"
+              : "u",
+        };
+        return clean;
+      }
+      return null;
+    }
+    case "thread.started":
+    case "turn.started":
+    case "turn.completed":
+      for (const k of ["thread_id", "model", "usage"])
+        if (row[k] !== undefined && row[k] !== null) clean[k] = row[k];
+      return clean;
+    default:
+      return null;
+  }
+}
+
+const CODEX_METADATA_NEEDLES = [
+  "token_",
+  "turn_",
+  "task_",
+  "user_message",
+  "session_meta",
+  "compacted",
+  "thread_settings_applied",
+  "turn.completed",
+  ".started",
+].map((s) => Buffer.from(s));
+
+function isCodexRolloutName(name) {
+  if (name.endsWith(COMPACT_SUFFIX) || name.endsWith(".tmp")) return false;
+  const idx = name.indexOf(".jsonl");
+  if (idx <= 0) return false;
+  const suffix = name.slice(idx + 6);
+  return (
+    suffix === "" ||
+    (suffix.startsWith(".") &&
+      !suffix.endsWith(".json") &&
+      !suffix.endsWith(".json.migrated"))
+  );
+}
+
+function rolloutFilenameDate(name) {
+  const m = /^rollout-(\d{4}-\d{2}-\d{2})/.exec(name);
+  if (!m) return null;
+  const d = new Date(`${m[1]}T00:00:00Z`);
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === m[1]
+    ? m[1]
+    : null;
+}
+
+function sessionsDirDate(relPosix) {
+  const parts = relPosix.split("/").filter(Boolean);
+  if (
+    parts.length >= 3 &&
+    /^\d{4}$/.test(parts[0]) &&
+    /^\d{2}$/.test(parts[1]) &&
+    /^\d{2}$/.test(parts[2])
+  ) {
+    const day = `${parts[0]}-${parts[1]}-${parts[2]}`;
+    const d = new Date(`${day}T00:00:00Z`);
+    if (Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === day)
+      return day;
+  }
+  return null;
+}
+
+function createZstFrameTracker() {
+  let state = "idle";
+  let seenFrame = false;
+  let skip = 0;
+  let lastBlock = false;
+  let hasChecksum = false;
+  const hdr = Buffer.alloc(8);
+  let hdrLen = 0;
+  return {
+    push(chunk) {
+      let i = 0;
+      while (i < chunk.length && state !== "invalid") {
+        if (skip > 0) {
+          const step = Math.min(skip, chunk.length - i);
+          skip -= step;
+          i += step;
+          if (skip === 0) {
+            if (state === "frame_hdr_rest") {
+              state = "block_hdr";
+              hdrLen = 0;
+            } else if (state === "block_body") {
+              if (lastBlock) {
+                if (hasChecksum) {
+                  state = "checksum";
+                  skip = 4;
+                } else state = "idle";
+              } else {
+                state = "block_hdr";
+                hdrLen = 0;
+              }
+            } else if (state === "checksum" || state === "skippable_body") {
+              state = "idle";
+            }
+          }
+          continue;
+        }
+        if (state === "idle") {
+          hdrLen = 0;
+          state = "magic";
+        }
+        if (state === "magic") {
+          hdr[hdrLen++] = chunk[i++];
+          if (hdrLen === 4) {
+            const m = hdr.readUInt32LE(0);
+            if (m === 0xfd2fb528) {
+              seenFrame = true;
+              state = "fhd";
+            } else if ((m & 0xfffffff0) >>> 0 === 0x184d2a50) {
+              seenFrame = true;
+              state = "skippable_len";
+              hdrLen = 0;
+            } else state = "invalid";
+          }
+        } else if (state === "skippable_len") {
+          hdr[hdrLen++] = chunk[i++];
+          if (hdrLen === 4) {
+            skip = hdr.readUInt32LE(0);
+            state = skip === 0 ? "idle" : "skippable_body";
+          }
+        } else if (state === "fhd") {
+          const fhd = chunk[i++];
+          const fcsFlag = fhd >>> 6;
+          const singleSeg = (fhd >>> 5) & 1;
+          hasChecksum = ((fhd >>> 2) & 1) === 1;
+          const dictBytes = [0, 1, 2, 4][fhd & 3];
+          const fcsBytes = fcsFlag === 0 ? (singleSeg ? 1 : 0) : 1 << fcsFlag;
+          skip = (singleSeg ? 0 : 1) + dictBytes + fcsBytes;
+          if (skip === 0) {
+            state = "block_hdr";
+            hdrLen = 0;
+          } else state = "frame_hdr_rest";
+        } else if (state === "block_hdr") {
+          hdr[hdrLen++] = chunk[i++];
+          if (hdrLen === 3) {
+            const bh = hdr[0] | (hdr[1] << 8) | (hdr[2] << 16);
+            lastBlock = (bh & 1) === 1;
+            const btype = (bh >>> 1) & 3;
+            const bsize = bh >>> 3;
+            if (btype === 3) {
+              state = "invalid";
+              break;
+            }
+            const compLen = btype === 1 ? 1 : bsize;
+            if (compLen === 0) {
+              if (lastBlock) {
+                if (hasChecksum) {
+                  state = "checksum";
+                  skip = 4;
+                } else state = "idle";
+              } else hdrLen = 0;
+            } else {
+              state = "block_body";
+              skip = compLen;
+            }
+          }
+        }
+      }
+    },
+    isComplete() {
+      return seenFrame && state === "idle" && skip === 0;
+    },
+  };
+}
+
+export async function compactCodexFile(sourcePath, destinationPath) {
+  const tempPath = `${destinationPath}.${process.pid}.${++compactTempSeq}.tmp`;
+  let rawStream = null;
+  let zstStream = null;
+  let out = null;
+  try {
+    await mkdir(dirname(destinationPath), { recursive: true, mode: 0o700 });
+    const magicBuf = Buffer.alloc(4);
+    const fh = await open(sourcePath, "r");
+    let hasZstMagic = false;
+    try {
+      const { bytesRead } = await fh.read(magicBuf, 0, 4, 0);
+      hasZstMagic =
+        bytesRead === 4 &&
+        magicBuf[0] === 0x28 &&
+        magicBuf[1] === 0xb5 &&
+        magicBuf[2] === 0x2f &&
+        magicBuf[3] === 0xfd;
+    } finally {
+      await fh.close();
+    }
+    const expectsZst =
+      sourcePath.endsWith(".jsonl.zst") || sourcePath.endsWith(".jsonl.zstd");
+    if (expectsZst && !hasZstMagic)
+      throw new Error("无效的 zstd 会话归档。");
+
+    rawStream = createReadStream(sourcePath);
+    let rawReadErr = null;
+    rawStream.on("error", (err) => {
+      rawReadErr ??= err;
+    });
+    const frameTracker = hasZstMagic ? createZstFrameTracker() : null;
+    if (frameTracker) rawStream.on("data", (c) => frameTracker.push(c));
+    if (hasZstMagic) {
+      zstStream = createZstdDecompress();
+      rawStream.on("error", (err) => zstStream.destroy(err));
+      rawStream.pipe(zstStream);
+    }
+    const input = zstStream || rawStream;
+
+    out = createWriteStream(tempPath, { mode: 0o600 });
+    let writeErr = null;
+    out.on("error", (err) => {
+      writeErr ??= err;
+    });
+
+    let chunks = [];
+    let buffered = 0;
+    let discarding = false;
+    let kept = 0;
+    let decodedAny = false;
+    let complete = true;
+    let outBatch = "";
+
+    function collectLine(buf) {
+      const lineSlice =
+        buf.length && buf[buf.length - 1] === 0x0d
+          ? buf.subarray(0, buf.length - 1)
+          : buf;
+      if (!lineSlice.length) return;
+      if (!CODEX_METADATA_NEEDLES.some((n) => lineSlice.includes(n))) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(lineSlice.toString("utf8"));
+      } catch {
+        return;
+      }
+      const clean = sanitizeCodexEntry(parsed);
+      if (clean) {
+        outBatch += JSON.stringify(clean) + "\n";
+        kept++;
+      }
+    }
+
+    async function flushBatch() {
+      if (!outBatch) return;
+      const data = outBatch;
+      outBatch = "";
+      if (writeErr) throw writeErr;
+      if (!out.write(data)) await once(out, "drain");
+      if (writeErr) throw writeErr;
+    }
+
+    try {
+      for await (const chunk of input) {
+        if (chunk.length > 0) decodedAny = true;
+        let slice = chunk;
+        while (slice.length > 0) {
+          const nl = slice.indexOf(0x0a);
+          if (nl !== -1) {
+            if (!discarding) {
+              const head = slice.subarray(0, nl);
+              if (buffered + head.length <= MAX_CODEX_RECORD_BYTES) {
+                collectLine(
+                  chunks.length ? Buffer.concat([...chunks, head]) : head,
+                );
+              }
+            }
+            chunks = [];
+            buffered = 0;
+            discarding = false;
+            slice = slice.subarray(nl + 1);
+          } else {
+            if (!discarding) {
+              if (buffered + slice.length <= MAX_CODEX_RECORD_BYTES) {
+                chunks.push(slice);
+                buffered += slice.length;
+              } else {
+                chunks = [];
+                buffered = 0;
+                discarding = true;
+              }
+            }
+            break;
+          }
+        }
+        await flushBatch();
+      }
+      if (!discarding && buffered > 0) {
+        collectLine(Buffer.concat(chunks));
+        await flushBatch();
+      }
+    } catch (streamErr) {
+      if (writeErr) throw writeErr;
+      if (rawReadErr) throw rawReadErr;
+      if (hasZstMagic && decodedAny) {
+        complete = false;
+        await flushBatch();
+      } else {
+        throw streamErr;
+      }
+    }
+
+    if (frameTracker && !frameTracker.isComplete()) {
+      if (!decodedAny) throw new Error("不完整的 zstd 会话归档。");
+      complete = false;
+    }
+    rawStream.destroy();
+    zstStream?.destroy();
+    if (writeErr) throw writeErr;
+    out.end();
+    await finished(out);
+    await rename(tempPath, destinationPath);
+    return { kept, complete };
+  } catch (err) {
+    rawStream?.destroy();
+    zstStream?.destroy();
+    if (out) {
+      out.destroy();
+      await finished(out).catch(() => {});
+    }
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw new Error(
+      `无法提取 Codex 会话用量元数据：${err?.message || "读写失败"}`,
+      { cause: err },
+    );
+  }
+}
+
+export async function cleanupCodexLinks(stageHome) {
+  const targetCodex = join(stageHome, ".codex");
+  async function sweepNonCompact(cur) {
+    let entries;
+    try {
+      entries = await readdir(cur, { withFileTypes: true });
+    } catch {
+      return true;
+    }
+    let empty = true;
+    for (const entry of entries) {
+      const p = join(cur, entry.name);
+      if (entry.isSymbolicLink()) {
+        await rm(p, { force: true });
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (await sweepNonCompact(p))
+          await rm(p, { recursive: true, force: true });
+        else empty = false;
+      } else if (entry.name.endsWith(COMPACT_SUFFIX)) {
+        empty = false;
+      } else {
+        await rm(p, { force: true });
+      }
+    }
+    return empty;
+  }
+  let allEmpty = true;
+  for (const sub of ["sessions", "archived_sessions"]) {
+    const subDir = join(targetCodex, sub);
+    if (await sweepNonCompact(subDir))
+      await rm(subDir, { recursive: true, force: true });
+    else allEmpty = false;
+  }
+  if (allEmpty) await rm(targetCodex, { recursive: true, force: true });
+}
+
+export async function stageCodex(
+  codexRoot,
+  stageHome,
+  cutoffDate = dateWindow().since,
+  options = {},
+) {
+  const {
+    compactZstBytes = COMPACT_ZST_BYTES,
+    compactJsonlBytes = COMPACT_JSONL_BYTES,
+  } = options;
+  try {
+    await mkdir(stageHome, { recursive: true, mode: 0o700 });
+  } catch {
+    throw new Error("无法创建 Codex 采集缓存目录。");
+  }
+  const targetCodex = join(stageHome, ".codex");
+  try {
+    await mkdir(targetCodex, { recursive: true, mode: 0o700 });
+  } catch {
+    throw new Error("无法创建 Codex 采集缓存目录。");
+  }
+  const manifestPath = join(stageHome, "manifest.json");
+  let oldManifest = {};
+  try {
+    oldManifest = JSON.parse(await readFile(manifestPath, "utf8")) || {};
+  } catch {
+    oldManifest = {};
+  }
+  const newManifest = {};
+  const activeRel = new Set();
+  const cutoffMs = Date.parse(`${cutoffDate}T00:00:00+08:00`);
+  const nowMs = Date.now();
+  let stagedFiles = 0;
+
+  async function walkSource(subKind, srcRoot, curDir, ancestors) {
+    let canonicalDir;
+    try {
+      canonicalDir = await realpath(curDir);
+    } catch {
+      return;
+    }
+    if (ancestors.has(canonicalDir)) return;
+    ancestors.add(canonicalDir);
+    try {
+      let entries;
+      try {
+        entries = await readdir(curDir);
+      } catch {
+        return;
+      }
+      for (const name of entries) {
+        const fullPath = join(curDir, name);
+        let st;
+        try {
+          st = await stat(fullPath);
+        } catch {
+          continue;
+        }
+        const relPosix = relative(srcRoot, fullPath).split("\\").join("/");
+        if (st.isDirectory()) {
+          await walkSource(subKind, srcRoot, fullPath, ancestors);
+        } else if (st.isFile() && isCodexRolloutName(name)) {
+          const srcLen = st.size;
+          const srcMtime = Math.trunc(st.mtimeMs);
+          const sessionDate =
+            rolloutFilenameDate(name) ||
+            (subKind === "sessions" ? sessionsDirDate(relPosix) : null);
+          if (sessionDate && sessionDate < cutoffDate && srcMtime < cutoffMs)
+            continue;
+          let canonicalFile;
+          try {
+            canonicalFile = await realpath(fullPath);
+          } catch {
+            continue;
+          }
+          const isZst =
+            name.endsWith(".jsonl.zst") || name.endsWith(".jsonl.zstd");
+          const forceCompact = isZst
+            ? srcLen >= compactZstBytes
+            : srcLen >= compactJsonlBytes;
+          const settled = nowMs - srcMtime > 2000;
+
+          if (!forceCompact) {
+            const relKey = posix.join(subKind, relPosix);
+            const dst = join(targetCodex, ...relKey.split("/"));
+            let linked = false;
+            if (settled) {
+              try {
+                const dm = await lstat(dst);
+                if (
+                  dm.isFile() &&
+                  dm.size === srcLen &&
+                  Math.trunc(dm.mtimeMs) === srcMtime
+                )
+                  linked = true;
+              } catch {}
+            }
+            if (!linked) {
+              try {
+                await mkdir(dirname(dst), { recursive: true, mode: 0o700 });
+                await rm(dst, { force: true });
+                await link(canonicalFile, dst);
+                linked = true;
+              } catch {
+                linked = false;
+              }
+            }
+            if (linked) {
+              activeRel.add(relKey);
+              stagedFiles++;
+              continue;
+            }
+          }
+
+          const relCompact = posix.join(subKind, `${relPosix}${COMPACT_SUFFIX}`);
+          const dst = join(targetCodex, ...relCompact.split("/"));
+          const prev = oldManifest[relCompact];
+          let cached = false;
+          if (
+            settled &&
+            Array.isArray(prev) &&
+            prev[0] === srcLen &&
+            prev[1] === srcMtime
+          ) {
+            try {
+              cached = (await lstat(dst)).isFile();
+            } catch {
+              cached = false;
+            }
+          }
+          if (cached) {
+            newManifest[relCompact] = [srcLen, srcMtime];
+            activeRel.add(relCompact);
+            stagedFiles++;
+          } else {
+            try {
+              const outcome = await compactCodexFile(canonicalFile, dst);
+              if (outcome.complete)
+                newManifest[relCompact] = [srcLen, srcMtime];
+              activeRel.add(relCompact);
+              stagedFiles++;
+            } catch {
+              // Skip unreadable or broken individual rollout files without aborting sync.
+            }
+          }
+        }
+      }
+    } finally {
+      ancestors.delete(canonicalDir);
+    }
+  }
+
+  for (const sub of ["sessions", "archived_sessions"]) {
+    const src = join(codexRoot, sub);
+    await walkSource(sub, src, src, new Set());
+  }
+
+  async function sweepStale(cur, prefix) {
+    let entries;
+    try {
+      entries = await readdir(cur, { withFileTypes: true });
+    } catch {
+      return true;
+    }
+    let empty = true;
+    for (const entry of entries) {
+      const p = join(cur, entry.name);
+      const relKey = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        await rm(p, { force: true });
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (await sweepStale(p, relKey))
+          await rm(p, { recursive: true, force: true });
+        else empty = false;
+      } else if (!activeRel.has(relKey)) {
+        await rm(p, { force: true });
+      } else {
+        empty = false;
+      }
+    }
+    return empty;
+  }
+
+  for (const sub of ["sessions", "archived_sessions"]) {
+    const subDir = join(targetCodex, sub);
+    if (await sweepStale(subDir, sub))
+      await rm(subDir, { recursive: true, force: true });
+  }
+  const tmpManifest = `${manifestPath}.${process.pid}.${++compactTempSeq}.tmp`;
+  try {
+    await writeFile(tmpManifest, JSON.stringify(newManifest), { mode: 0o600 });
+    await rename(tmpManifest, manifestPath);
+  } catch {
+    await rm(tmpManifest, { force: true }).catch(() => {});
+  }
+  return stagedFiles;
+}
+
+async function mirrorRegularTree(src, dst) {
+  let entries;
+  try {
+    entries = await readdir(src, { withFileTypes: true });
+  } catch (e) {
+    if (e.code === "ENOENT") return;
+    throw e;
+  }
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const sp = join(src, entry.name);
+    const dp = join(dst, entry.name);
+    if (entry.isDirectory()) await mirrorRegularTree(sp, dp);
+    else if (entry.isFile()) {
+      await mkdir(dst, { recursive: true, mode: 0o700 });
+      try {
+        await link(sp, dp);
+      } catch {
+        await copyFile(sp, dp);
+      }
+    }
+  }
+}
+
+export async function collect(
+  executable,
+  clients = DEFAULT_CLIENTS,
+  home,
+  options = {},
+) {
   if (
     !Array.isArray(clients) ||
     !clients.length ||
@@ -400,64 +1121,153 @@ export async function collect(executable, clients = DEFAULT_CLIENTS, home) {
     new Set(clients).size !== clients.length
   )
     throw new Error("请选择至少一个受支持的统计来源。");
+  const {
+    codexStageOptions,
+    groupTimeoutMs = GROUP_TIMEOUT_MS,
+    totalTimeoutMs = TOTAL_COLLECT_TIMEOUT_MS,
+  } = options;
+  const deadline = Date.now() + totalTimeoutMs;
+  function remainingMs() {
+    const rem = deadline - Date.now();
+    if (rem <= 0) {
+      const err = new Error("采集超时，请稍后重试。");
+      err.timedOut = true;
+      throw err;
+    }
+    return rem;
+  }
+
   const directory = await mkdtemp(join(tmpdir(), "aiclub-usage-"));
+  let persistentCodexStage = null;
   try {
-    const groups = [];
     const regular = clients.filter(
       (client) => client !== "workbuddy" && !LOCAL_CLIENTS.includes(client),
     );
-    if (regular.length) groups.push({ clients: regular, home });
+    const { since, until } = dateWindow();
+    const cutoffDate = since;
+    const batches = [];
+    const codexEnabled = regular.includes("codex");
+    if (!home && !codexEnabled) {
+      const staleStage = join(
+        tokscaleConfigDir(homedir()),
+        "aiclub-codex-stage-cli",
+      );
+      await rm(staleStage, { recursive: true, force: true }).catch(() => {});
+    }
+
+    const codexPair = regular.filter(
+      (c) => c === "codex" || c === "openclaw",
+    );
+    if (codexPair.length) {
+      remainingMs();
+      if (codexEnabled) {
+        if (home) {
+          const stagedHome = join(directory, "codex-home");
+          await stageCodex(
+            join(home, ".codex"),
+            stagedHome,
+            cutoffDate,
+            codexStageOptions,
+          );
+          if (codexPair.includes("openclaw")) {
+            for (const name of [".openclaw", ".clawdbot", ".moltbot", ".moldbot"])
+              await mirrorRegularTree(join(home, name), join(stagedHome, name));
+          }
+          batches.push({ clients: codexPair, home: stagedHome });
+        } else {
+          const sourceHome = homedir();
+          const codexRoot = process.env.CODEX_HOME || join(sourceHome, ".codex");
+          const stageHome = join(
+            tokscaleConfigDir(sourceHome),
+            "aiclub-codex-stage-cli",
+          );
+          await stageCodex(codexRoot, stageHome, cutoffDate, codexStageOptions);
+          persistentCodexStage = stageHome;
+          batches.push({
+            clients: codexPair,
+            codexHome: join(stageHome, ".codex"),
+          });
+        }
+      } else {
+        batches.push({ clients: codexPair, home });
+      }
+    }
+
+    const claudePair = regular.filter(
+      (c) => c === "claude" || c === "opencode",
+    );
+    if (claudePair.length) batches.push({ clients: claudePair, home });
+
+    const others = regular.filter(
+      (c) => !["codex", "openclaw", "claude", "opencode"].includes(c),
+    );
+    if (others.length) batches.push({ clients: others, home });
+
     if (clients.includes("workbuddy")) {
+      remainingMs();
       const staged = join(directory, "workbuddy-home");
       if (await stageWorkBuddy(home || homedir(), staged))
-        groups.push({ clients: ["workbuddy"], home: staged });
+        batches.push({ clients: ["workbuddy"], home: staged });
     }
+
     const local = clients.filter((client) => LOCAL_CLIENTS.includes(client));
-    const { since, until } = dateWindow();
     const rows = [];
     let provenance = COLLECTOR;
     if (local.length) {
+      remainingMs();
       const adapter = await import("./local-usage-adapters.mjs");
-      rows.push(...await adapter.collectLocalSources(home || homedir(), local, since, until, home ? {} : process.env));
+      rows.push(
+        ...(await adapter.collectLocalSources(
+          home || homedir(),
+          local,
+          since,
+          until,
+          home ? {} : process.env,
+        )),
+      );
       provenance = adapter.LOCAL_COLLECTOR;
     }
-    for (const group of groups) {
+
+    const windowsNpx = join(
+      dirname(process.execPath),
+      "node_modules",
+      "npm",
+      "bin",
+      "npx-cli.js",
+    );
+    if (batches.length && !executable && process.platform === "win32") {
+      try {
+        await access(windowsNpx);
+      } catch {
+        throw new Error("未找到 npm，请使用包含 npm 的 Node.js 官方安装包。");
+      }
+    }
+
+    async function runBatch(batch) {
+      const waitMs = Math.min(groupTimeoutMs, remainingMs());
       const path = join(directory, "graph.json");
-      const { since, until } = dateWindow();
+      await rm(path, { force: true });
+      const { since: batchSince, until: batchUntil } = dateWindow();
       // No login, submit, task summary, or external-account adapters are invoked.
       const args = [
         ...(executable ? [] : ["--yes", COLLECTOR]),
         "graph",
         "--client",
-        group.clients
-          .flatMap((client) => client === "antigravity" ? antigravityClients : [client])
+        batch.clients
+          .flatMap((client) =>
+            client === "antigravity" ? antigravityClients : [client],
+          )
           .join(","),
         "--since",
-        since,
+        batchSince,
         "--until",
-        until,
+        batchUntil,
         "--no-spinner",
         "--offline",
         "--output",
         path,
       ];
-      if (group.home) args.push("--home", group.home);
-      // Run npm's JS entry point directly on Windows, avoiding cmd.exe quoting
-      // and shell interpretation of temporary directories containing spaces.
-      const windowsNpx = join(
-        dirname(process.execPath),
-        "node_modules",
-        "npm",
-        "bin",
-        "npx-cli.js",
-      );
-      if (!executable && process.platform === "win32") {
-        try {
-          await access(windowsNpx);
-        } catch {
-          throw new Error("未找到 npm，请使用包含 npm 的 Node.js 官方安装包。");
-        }
-      }
+      if (batch.home) args.push("--home", batch.home);
       await new Promise((accept, reject) => {
         const child = spawn(
           executable ||
@@ -466,36 +1276,91 @@ export async function collect(executable, clients = DEFAULT_CLIENTS, home) {
             ? [windowsNpx, ...args]
             : args,
           {
-            env: { ...process.env, TZ: "Asia/Shanghai" },
+            env: {
+              ...process.env,
+              TZ: "Asia/Shanghai",
+              TOKSCALE_CODEX_MAX_DECODED_BYTES: CODEX_MAX_DECODED_BYTES,
+              ...(batch.codexHome ? { CODEX_HOME: batch.codexHome } : {}),
+            },
             stdio: ["ignore", "ignore", "pipe"],
             windowsHide: true,
           },
         );
         let error = "";
+        let timedOut = false;
         child.stderr.on("data", (data) => {
           error = (error + data.toString()).slice(-2000);
         });
-        const timer = setTimeout(() => child.kill(), 180_000);
+        const timer = setTimeout(() => {
+          timedOut = true;
+          if (process.platform === "win32" && child.pid) {
+            try {
+              const killer = spawn(
+                "taskkill",
+                ["/PID", String(child.pid), "/T", "/F"],
+                {
+                  stdio: "ignore",
+                  windowsHide: true,
+                },
+              );
+              killer.on("error", () => {});
+            } catch {}
+          }
+          child.kill();
+        }, waitMs);
         child.on("error", (e) => {
           clearTimeout(timer);
           reject(e);
         });
         child.on("close", (code) => {
           clearTimeout(timer);
-          code === 0
-            ? accept()
-            : reject(
-                new Error(
-                  `采集失败（${code ?? "超时"}），请稍后重试。${error ? "\n" + error : ""}`,
-                ),
-              );
+          if (code === 0 && !timedOut) {
+            accept();
+          } else if (timedOut) {
+            const timeoutErr = new Error(
+              `采集超时，请稍后重试。${error ? "\n" + error : ""}`,
+            );
+            timeoutErr.timedOut = true;
+            reject(timeoutErr);
+          } else {
+            reject(
+              new Error(
+                `采集失败（${code ?? "未知"}），请稍后重试。${error ? "\n" + error : ""}`,
+              ),
+            );
+          }
         });
       });
       const snapshot = normalizeGraph(JSON.parse(await readFile(path, "utf8")));
-      if (snapshot.rows.some((row) => !group.clients.includes(row.client)))
+      if (snapshot.rows.some((row) => !batch.clients.includes(row.client)))
         throw new Error("采集器返回了未开启来源的数据，已停止同步。");
-      rows.push(...snapshot.rows);
+      return snapshot.rows;
     }
+
+    for (const batch of batches) {
+      try {
+        rows.push(...(await runBatch(batch)));
+      } catch (err) {
+        const paired =
+          batch.clients.every((c) => c === "claude" || c === "opencode") ||
+          batch.clients.every((c) => c === "codex" || c === "openclaw");
+        if (err?.timedOut && batch.clients.length > 1 && !paired) {
+          for (const client of batch.clients)
+            rows.push(
+              ...(await runBatch({ clients: [client], home: batch.home })),
+            );
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    rows.sort(
+      (a, b) =>
+        a.date.localeCompare(b.date) ||
+        a.client.localeCompare(b.client) ||
+        a.model.localeCompare(b.model),
+    );
     return {
       version: 1,
       collector: provenance,
@@ -503,6 +1368,9 @@ export async function collect(executable, clients = DEFAULT_CLIENTS, home) {
       rows,
     };
   } finally {
+    if (persistentCodexStage) {
+      await cleanupCodexLinks(persistentCodexStage).catch(() => {});
+    }
     await rm(directory, { recursive: true, force: true });
   }
 }
