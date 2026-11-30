@@ -163,6 +163,8 @@ impl Updates {
         if update.install(bytes).is_err() {
             let msg = if cfg!(target_os = "macos") {
                 "更新包已下载并校验，但无法替换应用。请退出助手，将它移到可写的「应用程序」目录后重试，或从官网下载完整包。"
+            } else if cfg!(target_os = "linux") {
+                "更新包已下载并校验，但无法替换当前 AppImage。请确认 AppImage 文件可写，或从官网下载新版本后覆盖原文件。"
             } else {
                 "安装失败，请退出助手后重新安装。"
             };

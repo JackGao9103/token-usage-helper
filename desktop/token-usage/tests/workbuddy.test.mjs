@@ -8,8 +8,7 @@ import {
   readdir,
   rm,
 } from "node:fs/promises";
-import { join, dirname } from "node:path";
-import { createRequire } from "node:module";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -20,14 +19,9 @@ import {
 } from "../../../public/tools/club-usage.mjs";
 import { normalizeLocalSnapshot, dashboard } from "../renderer/analytics.mjs";
 import { UsageController } from "../core.mjs";
+import { nativeExecutable } from "./native-package.mjs";
 
-const nativeRequire = createRequire(new URL("../../token-usage-tauri/package.json", import.meta.url));
-const executable = join(
-  dirname(nativeRequire.resolve(
-    process.platform === "win32" ? "@tokscale/cli-win32-x64-msvc" : "@tokscale/cli-darwin-arm64",
-  )),
-  process.platform === "win32" ? "tokscale.exe" : "tokscale",
-);
+const executable = nativeExecutable();
 test("WorkBuddy native scan: both roots, function/message identity, cache and context-only exclusion", async () => {
   const home = await mkdtemp(join(tmpdir(), "workbuddy-fixture-"));
   const staged = await mkdtemp(join(tmpdir(), "workbuddy-metadata-"));

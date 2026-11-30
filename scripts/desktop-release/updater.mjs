@@ -2,7 +2,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 export const UPDATE_BASE = 'https://assets.changzhouai.club/downloads/token-usage';
-export const TARGETS = { macos: 'darwin-aarch64', windows: 'windows-x86_64' };
+export const TARGETS = { macos: 'darwin-aarch64', windows: 'windows-x86_64', linux: 'linux-x86_64' };
 export function verifyUpdaterSignature(body, signature, publicKey) {
   try {
     const key = Buffer.from(Buffer.from(publicKey, 'base64').toString().trim().split(/\r?\n/)[1], 'base64');
@@ -22,15 +22,17 @@ export function verifyUpdaterSignature(body, signature, publicKey) {
 export async function prepareUpdate({ file, signatureFile = file + '.sig', version, platform, notes = '', publicKey }) {
   if (!/^\d+\.\d+\.\d+$/.test(version || '') || !TARGETS[platform]) throw new Error('无效更新版本或平台');
   if (notes.length > 4000) throw new Error('更新说明过长');
-  if (!(platform === 'macos' ? /\.app\.tar\.gz$/ : /\.exe$/).test(file)) throw new Error('Mac 更新必须是 .app.tar.gz，Windows 必须是 NSIS .exe');
+  if (!(platform === 'macos' ? /\.app\.tar\.gz$/ : platform === 'windows' ? /\.exe$/ : /\.AppImage$/i).test(file)) throw new Error('Mac 更新必须是 .app.tar.gz，Windows 必须是 NSIS .exe，Linux 必须是 .AppImage');
   const body = await readFile(file);
   if (!body.length || body.length > 512 * 1024 ** 2) throw new Error('无效更新包大小');
   if (platform === 'windows' && body.subarray(0, 2).toString() !== 'MZ') throw new Error('不是 Windows 可执行文件');
   if (platform === 'macos' && body.readUInt16BE(0) !== 0x1f8b) throw new Error('不是 gzip 更新包');
+  if (platform === 'linux' && (body.length < 4 || body.readUInt32BE(0) !== 0x7f454c46)) throw new Error('不是 Linux AppImage');
   const signature = (await readFile(signatureFile, 'utf8')).trim();
   verifyUpdaterSignature(body, signature, publicKey);
   const target = TARGETS[platform];
-  const filename = `AI-Club-Token-Usage-Helper-${version}-${target}${platform === 'macos' ? '.app.tar.gz' : '-setup.exe'}`;
+  const suffix = platform === 'macos' ? '.app.tar.gz' : platform === 'windows' ? '-setup.exe' : '.AppImage';
+  const filename = `AI-Club-Token-Usage-Helper-${version}-${target}${suffix}`;
   const objectKey = `downloads/token-usage/${version}/${target}/${filename}`;
   const manifest = { version, notes, platforms: { [target]: { url: `${UPDATE_BASE.slice(0, -'/downloads/token-usage'.length)}/${objectKey}`, signature } } };
   return { body, signature, manifest, objectKey, manifestKey: `downloads/token-usage/updates/stable/${target}.json`, sha256: createHash('sha256').update(body).digest('hex') };

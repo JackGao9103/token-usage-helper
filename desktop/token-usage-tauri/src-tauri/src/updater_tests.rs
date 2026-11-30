@@ -47,7 +47,7 @@ fn server(mode: &'static str) -> (String, std::thread::JoinHandle<()>) {
                     "0.6.0"
                 };
                 let entry = serde_json::json!({"url":format!("{url}/artifact"),"signature":include_str!("../tests/fixtures/update.bin.sig").trim()});
-                ("200 OK", serde_json::to_vec(&serde_json::json!({"version":version,"platforms":{"darwin-aarch64":entry,"windows-x86_64":entry}})).unwrap())
+                ("200 OK", serde_json::to_vec(&serde_json::json!({"version":version,"platforms":{"darwin-aarch64":entry,"linux-x86_64":entry,"windows-x86_64":entry}})).unwrap())
             };
             write!(socket, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
             socket.write_all(&body).unwrap();

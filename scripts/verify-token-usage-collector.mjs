@@ -385,8 +385,8 @@ try {
   const native = process.platform === "win32"
     ? "desktop/token-usage-tauri/src-tauri/resources/collector/tokscale.exe"
     : "desktop/token-usage-tauri/src-tauri/resources/collector/tokscale";
-  if (process.platform === "win32" && !existsSync(native))
-    throw new Error("请先运行 npm run prepare:app --prefix desktop/token-usage-tauri，生成 Windows 采集器。");
+  if (process.platform !== "darwin" && !existsSync(native))
+    throw new Error("请先运行 npm run prepare:app --prefix desktop/token-usage-tauri，生成原生采集器。");
   const started = performance.now();
   const executable = existsSync(native) ? native : undefined;
   const data = await collect(executable, [

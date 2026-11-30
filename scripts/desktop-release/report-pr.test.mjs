@@ -73,13 +73,18 @@ test('a passed check without installers says how to request them', async () => {
   const api = async path => path.includes('/jobs') ? { jobs: [{
     name: 'verify (windows-latest)', html_url: 'https://github.com/org/client/actions/runs/101/job/2',
     conclusion: 'success', steps: [{ name: '构建测试安装包', conclusion: 'skipped' }],
+  }, {
+    name: 'verify (ubuntu-24.04)', html_url: 'https://github.com/org/client/actions/runs/101/job/3',
+    conclusion: 'success', steps: [{ name: '构建测试安装包', conclusion: 'skipped' }],
   }] } : path.includes('/artifacts?') ? { artifacts: [] } : [];
   try {
     await reportPullRequest(api, env, {
       repository: { id: 5 },
       workflow_run: { ...run, conclusion: 'success', pull_requests: [{ number: 7, base: { repo: { id: 5 } } }] },
     });
-    assert.match(await readFile(env.GITHUB_STEP_SUMMARY, 'utf8'), /通过 \| 未构建，加 `build-package` 标签可构建 \| PR 阶段未触发/);
+    const summary = await readFile(env.GITHUB_STEP_SUMMARY, 'utf8');
+    assert.match(summary, /Windows x64.*通过 \| 未构建，加 `build-package` 标签可构建 \| PR 阶段未触发/);
+    assert.match(summary, /Linux x64.*通过 \| 未构建，加 `build-package` 标签可构建 \| PR 阶段未触发/);
   } finally {
     await rm(directory, { recursive: true });
   }
@@ -99,6 +104,7 @@ test('release report joins each platform build with the shared publish job', asy
   const report = async publish => {
     await reportPullRequest(async path => path.includes('/jobs') ? { jobs: [
       build('build (macos-15, macos, arm64)', 'success'), build('build (windows-latest, windows, x64)', publish ? 'success' : 'failure'),
+      build('build (ubuntu-24.04, linux, x64)', publish ? 'success' : 'failure'),
       publish ?? { name: 'publish', conclusion: 'skipped', steps: [] },
     ] } : [], env);
     return (await readFile(env.GITHUB_STEP_SUMMARY, 'utf8')).split('### ').pop();
@@ -108,10 +114,11 @@ test('release report joins each platform build with the shared publish job', asy
       { name: '上传私有 COS 并校验', conclusion: 'success' }, { name: '发布官网下载', conclusion: 'failure' },
       { name: '发布应用内更新', conclusion: 'skipped' }, { name: '创建 GitHub Release', conclusion: 'skipped' },
     ] });
-    assert.equal(partial.match(/通过 \| 通过 \| 失败 \| 未运行 \| 未运行 \|/g).length, 2);
+    assert.equal(partial.match(/通过 \| 通过 \| 失败 \| 未运行 \| 未运行 \|/g).length, 3);
     const unbuilt = await report();
     assert.match(unbuilt, /Mac ARM64.*通过 \| 未运行 \| 未运行 \| 未运行 \| 未运行 \|/);
     assert.match(unbuilt, /Windows x64.*失败 \| 未运行 \| 未运行 \| 未运行 \| 未运行 \|/);
+    assert.match(unbuilt, /Linux x64.*失败 \| 未运行 \| 未运行 \| 未运行 \| 未运行 \|/);
   } finally {
     await rm(directory, { recursive: true });
   }

@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: [macos-15, windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     defaults:
@@ -38,6 +38,11 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/token-usage-tauri/package-lock.json
+      - name: 安装 Linux 构建依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2t64 libdbus-1-dev pkg-config xdg-utils
       - run: npm ci
       - run: npm ci --prefix desktop/token-usage-tauri
       - run: npm run check:sources
@@ -62,6 +67,8 @@ jobs:
           bundle=desktop/token-usage-tauri/src-tauri/target/release/bundle
           if [ "$RUNNER_OS" = macOS ]; then
             ditto -c -k --sequesterRsrc --keepParent "$bundle/macos/AI Club Token 用量助手.app" output/pr-packages/Token-Usage-Helper-macos-arm64.zip
+          elif [ "$RUNNER_OS" = Linux ]; then
+            cp "$bundle"/appimage/*.AppImage* output/pr-packages/
           else
             cp "$bundle"/nsis/*.exe output/pr-packages/
           fi
