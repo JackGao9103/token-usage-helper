@@ -84,15 +84,19 @@ impl Store {
             }
         } else if isolated.is_none() {
             let old = if cfg!(windows) {
-                app.path()
-                    .config_dir()
-                    .map_err(|_| "无法定位旧配置目录。")?
-                    .join("AI Club 用量助手/settings.json")
+                Some(
+                    app.path()
+                        .config_dir()
+                        .map_err(|_| "无法定位旧配置目录。")?
+                        .join("AI Club 用量助手/settings.json"),
+                )
+            } else if cfg!(target_os = "macos") {
+                Some(home.join("Library/Application Support/AI Club 用量助手/settings.json"))
             } else {
-                home.join("Library/Application Support/AI Club 用量助手/settings.json")
+                None
             };
-            match std::fs::read(old)
-                .ok()
+            match old
+                .and_then(|path| std::fs::read(path).ok())
                 .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
             {
                 Some(mut s) => {

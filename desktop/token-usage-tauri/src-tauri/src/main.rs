@@ -44,6 +44,31 @@ fn show(app: &tauri::AppHandle) {
         let _ = w.set_focus();
     }
 }
+// Linux tray icons do not emit click events, so the quick panel opens from the tray menu
+// and is centered because the platform does not report the icon rectangle.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn show_tray(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("tray") {
+        let monitor = w
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| w.primary_monitor().ok().flatten());
+        if let Some(monitor) = monitor {
+            let scale = w.scale_factor().unwrap_or(1.0);
+            let origin = monitor.position();
+            let screen = monitor.size();
+            let size = w.outer_size().unwrap_or_else(|_| {
+                tauri::PhysicalSize::new((380.0 * scale) as u32, (520.0 * scale) as u32)
+            });
+            let x = origin.x + (screen.width as i32 - size.width as i32) / 2;
+            let y = origin.y + (screen.height as i32 - size.height as i32) / 2;
+            let _ = w.set_position(PhysicalPosition::new(x, y));
+        }
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
 #[tauri::command]
 fn usage_state(
     window: tauri::WebviewWindow,
@@ -246,9 +271,15 @@ fn main() {
             let state = Arc::new(store::Store::new(app.handle()).map_err(std::io::Error::other)?);
             app.manage(state.clone());
             let open = tauri::menu::MenuItem::with_id(app, "open", "打开面板", true, None::<&str>)?;
+            #[cfg(target_os = "linux")]
+            let quick =
+                tauri::menu::MenuItem::with_id(app, "quick", "打开速览", true, None::<&str>)?;
             let quit = tauri::menu::MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            #[cfg(target_os = "linux")]
+            let menu = tauri::menu::Menu::with_items(app, &[&open, &quick, &quit])?;
+            #[cfg(not(target_os = "linux"))]
             let menu = tauri::menu::Menu::with_items(app, &[&open, &quit])?;
-            tauri::tray::TrayIconBuilder::with_id("usage")
+            let tray = tauri::tray::TrayIconBuilder::with_id("usage")
                 .icon(tauri::image::Image::from_bytes(include_bytes!(
                     "../resources/tray@2x.png"
                 ))?)
@@ -258,6 +289,8 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "open" => show(app),
+                    #[cfg(target_os = "linux")]
+                    "quick" => show_tray(app),
                     "quit" => {
                         if !app.state::<Arc<updater::Updates>>().installing() {
                             app.exit(0);
@@ -304,7 +337,14 @@ fn main() {
                         }
                     }
                 })
-                .build(app)?;
+                .build(app);
+            // A missing StatusNotifier host must not prevent the main panel from starting.
+            #[cfg(target_os = "linux")]
+            if let Err(error) = tray {
+                eprintln!("托盘图标不可用：{error}");
+            }
+            #[cfg(not(target_os = "linux"))]
+            tray?;
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {

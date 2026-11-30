@@ -22,10 +22,15 @@ import { normalizeLocalSnapshot, dashboard } from "../renderer/analytics.mjs";
 import { UsageController } from "../core.mjs";
 
 const nativeRequire = createRequire(new URL("../../token-usage-tauri/package.json", import.meta.url));
+const platformPackage = {
+  "darwin-arm64": "@tokscale/cli-darwin-arm64",
+  "linux-x64": "@tokscale/cli-linux-x64-gnu",
+  "win32-x64": "@tokscale/cli-win32-x64-msvc",
+}[`${process.platform}-${process.arch}`];
+if (!platformPackage)
+  throw new Error(`Unsupported test platform: ${process.platform}-${process.arch}`);
 const executable = join(
-  dirname(nativeRequire.resolve(
-    process.platform === "win32" ? "@tokscale/cli-win32-x64-msvc" : "@tokscale/cli-darwin-arm64",
-  )),
+  dirname(nativeRequire.resolve(platformPackage)),
   process.platform === "win32" ? "tokscale.exe" : "tokscale",
 );
 test("WorkBuddy native scan: both roots, function/message identity, cache and context-only exclusion", async () => {

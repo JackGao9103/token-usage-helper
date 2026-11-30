@@ -16,6 +16,7 @@ await writeFile(
 const require = createRequire(import.meta.url);
 const platformPackage = {
   "darwin-arm64": "@tokscale/cli-darwin-arm64",
+  "linux-x64": "@tokscale/cli-linux-x64-gnu",
   "win32-x64": "@tokscale/cli-win32-x64-msvc",
 }[process.platform + "-" + process.arch];
 if (!platformPackage)
@@ -32,13 +33,12 @@ if (nativeVersion !== "4.23.1")
   );
 const executable = process.platform === "win32" ? "tokscale.exe" : "tokscale";
 await copyFile(join(native, executable), join(vendor, executable));
-if (process.platform === "darwin") {
-  await chmod(join(vendor, executable), 0o755);
+if (process.platform !== "win32") await chmod(join(vendor, executable), 0o755);
+if (process.platform === "darwin")
   await copyFile(
     join(native, "libFoundationModels.dylib"),
     join(vendor, "libFoundationModels.dylib"),
   );
-}
 await copyFile(
   join(root, "../../public/tools/club-usage.mjs"),
   join(vendor, "collector.mjs"),

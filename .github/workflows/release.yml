@@ -13,7 +13,7 @@ on:
       target:
         description: '构建平台'
         type: choice
-        options: [all, macos, windows]
+        options: [all, macos, windows, linux]
         default: all
       publish:
         description: '立即发布到社区下载入口（关闭则保存后台草稿）'
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.target == 'windows' && '[{"os":"windows-latest","platform":"windows","arch":"x64"}]' || inputs.target == 'macos' && '[{"os":"macos-15","platform":"macos","arch":"arm64"}]' || '[{"os":"macos-15","platform":"macos","arch":"arm64"},{"os":"windows-latest","platform":"windows","arch":"x64"}]') }}
+        include: ${{ fromJSON(inputs.target == 'windows' && '[{"os":"windows-latest","platform":"windows","arch":"x64"}]' || inputs.target == 'macos' && '[{"os":"macos-15","platform":"macos","arch":"arm64"}]' || inputs.target == 'linux' && '[{"os":"ubuntu-24.04","platform":"linux","arch":"x64"}]' || '[{"os":"macos-15","platform":"macos","arch":"arm64"},{"os":"windows-latest","platform":"windows","arch":"x64"},{"os":"ubuntu-24.04","platform":"linux","arch":"x64"}]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -46,6 +46,11 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/token-usage-tauri/package-lock.json
+      - name: 安装 Linux 构建依赖
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2t64 libdbus-1-dev pkg-config xdg-utils
       - name: 安装依赖
         run: |
           npm ci
@@ -84,6 +89,7 @@ jobs:
           path: |
             output/desktop-releases/*.zip
             output/desktop-releases/*.exe
+            output/desktop-releases/*.AppImage
             output/desktop-releases/*.sig
             output/desktop-releases/*.tar.gz
             output/desktop-releases/*-updater.json

@@ -17,14 +17,14 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
 const resources = join(root, "src-tauri/resources"),
   dist = join(root, "dist");
 const windows = process.platform === "win32";
-if (
-  !(windows && process.arch === "x64") &&
-  !(process.platform === "darwin" && process.arch === "arm64")
-)
-  throw new Error("Supported build hosts: macOS ARM64 / Windows x64");
-const platformPackage = windows
-  ? "@tokscale/cli-win32-x64-msvc"
-  : "@tokscale/cli-darwin-arm64";
+const platformPackages = {
+  "darwin-arm64": "@tokscale/cli-darwin-arm64",
+  "linux-x64": "@tokscale/cli-linux-x64-gnu",
+  "win32-x64": "@tokscale/cli-win32-x64-msvc",
+};
+const platformPackage = platformPackages[`${process.platform}-${process.arch}`];
+if (!platformPackage)
+  throw new Error("Supported build hosts: macOS ARM64 / Linux x64 / Windows x64");
 const require = createRequire(import.meta.url);
 const native = dirname(require.resolve(platformPackage));
 const nativeVersion = JSON.parse(
@@ -38,9 +38,9 @@ await rm(resources + "/collector", { recursive: true, force: true });
 await mkdir(resources + "/collector", { recursive: true });
 await mkdir(dist + "/renderer", { recursive: true });
 await mkdir(dist + "/vendor", { recursive: true });
-for (const f of windows
-  ? ["tokscale.exe"]
-  : ["tokscale", "libFoundationModels.dylib"])
+for (const f of process.platform === "darwin"
+  ? ["tokscale", "libFoundationModels.dylib"]
+  : [windows ? "tokscale.exe" : "tokscale"])
   await copyFile(join(native, f), resources + "/collector/" + f);
 if (!windows) await chmod(resources + "/collector/tokscale", 0o755);
 const license = await fetch(
@@ -103,7 +103,7 @@ for (const size of [16, 32, 128, 256, 512])
         `${resources}/icon.iconset/icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`,
       );
   }
-if (!windows)
+if (process.platform === "darwin")
   execFileSync("iconutil", [
     "-c",
     "icns",

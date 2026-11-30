@@ -22,7 +22,8 @@ run(process.execPath, ["scripts/prepare.mjs"]);
 if (process.argv.includes("--test"))
   run(cargo, ["test", "--locked"], root + "/src-tauri");
 else {
-  const bundle = process.platform === "win32" ? "nsis" : "app";
+  const bundle = { win32: "nsis", linux: "appimage", darwin: "app" }[process.platform];
+  if (!bundle) throw new Error("Unsupported build host: " + process.platform);
   const args = ["build", "--bundles", bundle];
   if (process.argv.includes("--release")) {
     // Official releases must produce updater artifacts that clients can verify.

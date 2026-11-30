@@ -13,7 +13,10 @@ function stepStatus(job, name) {
 }
 
 function platform(name) {
-  return name.includes('macos-15') ? 'Mac ARM64' : 'Windows x64';
+  if (name.includes('macos')) return 'Mac ARM64';
+  if (name.includes('windows')) return 'Windows x64';
+  if (name.includes('ubuntu') || name.includes('linux')) return 'Linux x64';
+  return name;
 }
 
 export async function findCiPull(api, run, repositoryId) {
@@ -65,7 +68,7 @@ export async function reportPullRequest(api, env, event) {
       api(jobsPath), api(`/actions/runs/${runId}/artifacts?per_page=100`),
     ]);
     const rows = jobs.filter(job => /^verify \(/.test(job.name)).map(job => {
-      const runner = job.name.includes('macos-15') ? 'macos-15' : 'windows-latest';
+      const runner = job.name.match(/^verify \((.+)\)$/)?.[1];
       const artifact = artifacts.find(item => !item.expired && item.name === `pr-package-${runner}-attempt-${attempt}`);
       // Installers are opt-in: a passed job that skipped the build chose not to package.
       const optedOut = job.conclusion === 'success' &&
