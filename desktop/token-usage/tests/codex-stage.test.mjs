@@ -11,8 +11,7 @@ import {
   stat,
   rm,
 } from "node:fs/promises";
-import { join, dirname } from "node:path";
-import { createRequire } from "node:module";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { zstdCompressSync } from "node:zlib";
 import {
@@ -22,20 +21,9 @@ import {
   compactCodexFile,
   dateWindow,
 } from "../../../public/tools/club-usage.mjs";
+import { nativeExecutable } from "./native-package.mjs";
 
-const nativeRequire = createRequire(
-  new URL("../../token-usage-tauri/package.json", import.meta.url),
-);
-const executable = join(
-  dirname(
-    nativeRequire.resolve(
-      process.platform === "win32"
-        ? "@tokscale/cli-win32-x64-msvc"
-        : "@tokscale/cli-darwin-arm64",
-    ),
-  ),
-  process.platform === "win32" ? "tokscale.exe" : "tokscale",
-);
+const executable = nativeExecutable();
 
 function shift(date, days) {
   const d = new Date(`${date}T00:00:00Z`);
